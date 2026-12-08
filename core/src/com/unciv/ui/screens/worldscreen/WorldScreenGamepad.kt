@@ -21,6 +21,7 @@ import com.unciv.view.TileView
 import com.unciv.view.isAirUnit
 import com.unciv.view.isCivilian
 import com.unciv.view.isMilitary
+import com.unciv.view.shortDisplayName
 
 /**
  * Gamepad controls for the [WorldScreen].
@@ -133,7 +134,7 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
         val unitTable = worldScreen.bottomUnitTable
         val unit = unitTable.selectedUnit
         val city = unitTable.selectedCity
-        val result = ArrayList<GamepadPrompt>()
+        val result = ArrayList<GamepadPrompt>(dpadPrompts())
         getALabel(unit, mapHolder.gamepadReticleTile)?.let { result += GamepadPrompt(GamepadPrompt.A, it) }
         if (unit != null || city != null || unitTable.selectedSpy != null)
             result += GamepadPrompt(GamepadPrompt.B, "Deselect")
@@ -153,7 +154,6 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
             }
         }
         result += GamepadPrompt(GamepadPrompt.BUMPERS, cycling)
-        result += GamepadPrompt(GamepadPrompt.DPAD, (currentDpadType() ?: lastDpadType ?: DpadType.Cities).label)
         return result
     }
 
@@ -223,19 +223,27 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
     // region D-pad cycling
 
     /** The unit types D-pad up / down steps through, in order. Empty types are skipped. */
-    private enum class DpadType(val label: String) {
-        Cities("Cities"),
-        LandMilitary("Land military"),
-        LandWorkers("Land workers"),
-        LandSpecial("Land civilians"),
-        NavalMilitary("Naval military"),
-        NavalWorkers("Naval workers"),
-        NavalSpecial("Naval civilians"),
-        Air("Air units"),
+    private enum class DpadType {
+        Cities,
+        LandMilitary,
+        LandWorkers,
+        LandSpecial,
+        NavalMilitary,
+        NavalWorkers,
+        NavalSpecial,
+        Air,
     }
 
     /** Something D-pad cycling can select: one of our cities or units */
-    private class DpadTarget(val tile: TileView, val unit: MapUnitView?, val city: CityView?)
+    private class DpadTarget(val tile: TileView, val unit: MapUnitView?, val city: CityView?) {
+        /** For the prompt bar, translated there */
+        fun displayName(): String = unit?.shortDisplayName() ?: city?.name ?: ""
+        /** Identifies the target and where it is - a tour stays valid while these don't change */
+        fun cacheKey(): Any = Pair(unit?.id ?: city?.name, tile.position())
+    }
+
+    /** Last [ProximityTour] per type with the [DpadTarget.cacheKey]s it was built from - prompts ask several times a second */
+    private val dpadTourCache = HashMap<DpadType, Pair<List<Any>, List<DpadTarget>>>()
 
     /** Total order on targets, keeps [ProximityTour] and "closest" picks deterministic */
     private val dpadTargetOrder = compareBy<DpadTarget>({ it.tile.position().x }, { it.tile.position().y }, { it.unit?.id ?: -1 })
@@ -260,14 +268,23 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
         return unitTable.selectedUnit?.let { dpadTypeOf(it) }
     }
 
-    /** Everything of [type], in [ProximityTour] order */
+    /** Everything of [type], unordered */
     private fun dpadTargets(type: DpadType): List<DpadTarget> {
         val civ = worldScreen.selectedGameView.civView
-        val targets = if (type == DpadType.Cities)
+        return if (type == DpadType.Cities)
             civ.cities().map { DpadTarget(it.getCenterTile(), null, it) }
         else
             civ.getUnits().filter { dpadTypeOf(it) == type }.map { DpadTarget(it.getTile(), it, null) }
-        return ProximityTour.order(targets, dpadTargetOrder) { a, b -> a.tile.aerialDistanceTo(b.tile) }
+    }
+
+    /** Everything of [type], in [ProximityTour] order */
+    private fun dpadTour(type: DpadType): List<DpadTarget> {
+        val targets = dpadTargets(type)
+        val key = targets.map { it.cacheKey() }
+        dpadTourCache[type]?.let { (cachedKey, tour) -> if (cachedKey == key) return tour }
+        val tour = ProximityTour.order(targets, dpadTargetOrder) { a, b -> a.tile.aerialDistanceTo(b.tile) }
+        dpadTourCache[type] = key to tour
+        return tour
     }
 
     private fun selectDpadTarget(type: DpadType, target: DpadTarget) {
@@ -282,38 +299,55 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
         return targets.minWithOrNull(compareBy<DpadTarget> { it.tile.aerialDistanceTo(reticle) }.then(dpadTargetOrder))
     }
 
-    /** D-pad up / down: the next non-empty type in [direction], selecting its member closest to the reticle */
-    private fun dpadCycleType(direction: Int) {
+    /** What D-pad up / down would select: the next non-empty type in [direction], its member closest to the reticle */
+    private fun dpadTypeTarget(direction: Int): Pair<DpadType, DpadTarget>? {
         val types = DpadType.entries
         val current = currentDpadType()
         // Nothing selected: down starts at the first type, up at the last
         val start = current?.ordinal ?: if (direction > 0) -1 else types.size
         for (step in 1..types.size) {
             val type = types[Math.floorMod(start + step * direction, types.size)]
-            if (type == current) return // wrapped around: no other type has anything
+            if (type == current) return null // wrapped around: no other type has anything
             val target = closestToReticle(dpadTargets(type)) ?: continue
-            selectDpadTarget(type, target)
-            return
+            return type to target
         }
+        return null
     }
 
-    /** D-pad left / right: previous / next of the current type along its [ProximityTour] */
-    private fun dpadCycleWithinType(direction: Int) {
+    /** What D-pad left / right would select: previous / next of the current type along its [ProximityTour] */
+    private fun dpadWithinTypeTarget(direction: Int): Pair<DpadType, DpadTarget>? {
         val unitTable = worldScreen.bottomUnitTable
         val type = currentDpadType() ?: lastDpadType
-            ?: DpadType.entries.firstOrNull { dpadTargets(it).isNotEmpty() } ?: return
-        val targets = dpadTargets(type)
-        if (targets.isEmpty()) return
+            ?: DpadType.entries.firstOrNull { dpadTargets(it).isNotEmpty() } ?: return null
+        val targets = dpadTour(type)
+        if (targets.isEmpty()) return null
         val selectedCityTile = unitTable.selectedCity?.getCenterTile()
         val selectedUnit = unitTable.selectedUnit
         val index = targets.indexOfFirst {
             (it.city != null && it.tile == selectedCityTile) || (it.unit != null && it.unit == selectedUnit)
         }
         // Nothing of this type selected (e.g. after a deselect): start with what's under the reticle
-        val next = if (index < 0) closestToReticle(targets) ?: return
+        val next = if (index < 0) closestToReticle(targets) ?: return null
             else targets[Math.floorMod(index + direction, targets.size)]
-        selectDpadTarget(type, next)
+        if (index >= 0 && next === targets[index]) return null // the only one of its type
+        return type to next
     }
+
+    private fun dpadCycleType(direction: Int) {
+        dpadTypeTarget(direction)?.let { (type, target) -> selectDpadTarget(type, target) }
+    }
+
+    private fun dpadCycleWithinType(direction: Int) {
+        dpadWithinTypeTarget(direction)?.let { (type, target) -> selectDpadTarget(type, target) }
+    }
+
+    /** "Up (Warrior)", "Right (Rome)" ... for every D-pad direction that would select something */
+    private fun dpadPrompts(): List<GamepadPrompt> = listOfNotNull(
+        dpadTypeTarget(-1)?.let { GamepadPrompt(GamepadPrompt.DPAD_UP, it.second.displayName()) },
+        dpadTypeTarget(1)?.let { GamepadPrompt(GamepadPrompt.DPAD_DOWN, it.second.displayName()) },
+        dpadWithinTypeTarget(-1)?.let { GamepadPrompt(GamepadPrompt.DPAD_LEFT, it.second.displayName()) },
+        dpadWithinTypeTarget(1)?.let { GamepadPrompt(GamepadPrompt.DPAD_RIGHT, it.second.displayName()) },
+    )
 
     // endregion
 
