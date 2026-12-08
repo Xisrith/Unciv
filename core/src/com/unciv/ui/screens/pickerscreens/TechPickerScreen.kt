@@ -252,7 +252,7 @@ class TechPickerScreen(
 
     private fun addConnectingLines() {
         techTable.pack() // required for the table to have the button positions set, so topTable.stageToLocalCoordinates will be correct
-        scrollPane.updateVisualScroll()
+        if (!keepVisualScroll) scrollPane.updateVisualScroll()
 
         lines.clear()
 
@@ -491,6 +491,9 @@ class TechPickerScreen(
     /** The tech whose research path was last previewed via gamepad focus */
     private var gamepadPreviewedTech: Technology? = null
 
+    /** Set while a gamepad preview redraws the tree, see [addConnectingLines] */
+    private var keepVisualScroll = false
+
     /** Initial gamepad focus on [tech]: show its description without touching the research queue */
     internal fun gamepadShowDescription(tech: Technology) {
         if (selectedTech != tech) selectTechnology(tech, switchFromWorldScreen = false)
@@ -499,7 +502,19 @@ class TechPickerScreen(
     /** Gamepad focus moved to [tech]: same as a click - shows the description and previews the research path */
     internal fun gamepadPreview(tech: Technology) {
         gamepadPreviewedTech = tech
-        selectTechnology(tech, queue = false, center = false)
+        keepVisualScroll = true // don't cut short a running smooth scroll while the lines are redrawn
+        try {
+            selectTechnology(tech, queue = false, center = false)
+        } finally {
+            keepVisualScroll = false
+        }
+    }
+
+    /** Smoothly scroll so [button] sits as close to the center of the viewport as the tree's edges allow */
+    internal fun gamepadCenterOn(button: TechButton) {
+        val content = scrollPane.actor ?: return
+        val pos = button.localToActorCoordinates(content, Vector2(0f, 0f))
+        scrollPane.scrollTo(pos.x, pos.y, button.width, button.height, true, true)
     }
 
     /** Gamepad A on [tech]: pick it and leave, if it can be picked */

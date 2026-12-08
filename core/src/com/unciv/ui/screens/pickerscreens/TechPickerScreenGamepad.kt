@@ -36,9 +36,11 @@ class TechPickerScreenGamepad(private val techScreen: TechPickerScreen) : Gamepa
     }
 
     private fun focus(cell: Cell, preview: Boolean) {
-        navigator.setFocus(cell.button)
         if (preview) techScreen.gamepadPreview(cell.tech)
         else techScreen.gamepadShowDescription(cell.tech)
+        navigator.setFocus(cell.button)
+        // Replaces the navigator's minimal "scroll into view" target with a centered one, animated by the scroll pane
+        techScreen.gamepadCenterOn(cell.button)
     }
 
     private fun focusInitial() {
