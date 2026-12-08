@@ -18,6 +18,7 @@ data class GamepadPrompt(val button: String, val label: String) {
         const val X = "X"
         const val Y = "Y"
         const val BUMPERS = "L1/R1"
+        const val DPAD = "D-pad"
         const val TRIGGERS = "L2/R2"
         const val START = "Start"
     }

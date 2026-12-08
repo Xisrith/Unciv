@@ -14,16 +14,23 @@ import com.unciv.ui.popups.activePopup
 import com.unciv.ui.screens.worldscreen.mainmenu.WorldScreenMenuPopup
 import com.unciv.ui.screens.worldscreen.unit.actions.GamepadUnitActionsPopup
 import com.unciv.ui.screens.worldscreen.worldmap.GamepadPathPreview
+import com.unciv.models.ruleset.unique.UniqueType
+import com.unciv.view.CityView
 import com.unciv.view.MapUnitView
 import com.unciv.view.TileView
 import com.unciv.view.isAirUnit
 import com.unciv.view.isCivilian
+import com.unciv.view.isMilitary
 
 /**
  * Gamepad controls for the [WorldScreen].
  *
  * Map mode (no popup open):
- * - Left stick / D-pad: pan the map, the reticle in the screen center marks the "hovered" tile
+ * - Left stick: pan the map, the reticle in the screen center marks the "hovered" tile
+ * - D-pad up / down: switch unit type (cities, land military / workers / other civilians, the same for
+ *   naval units, air units), selecting the one of that type closest to the reticle
+ * - D-pad left / right: previous / next of the selected type, in an order that keeps units close to
+ *   each other together (see [ProximityTour])
  * - A: select the unit/city on the reticle tile, or move/attack there with the selected unit
  * - B: deselect
  * - X: list of the selected unit's actions
@@ -84,8 +91,11 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
             Input.Keys.BUTTON_R1 -> cycleSelection(previous = false)
             Input.Keys.BUTTON_START -> WorldScreenMenuPopup(worldScreen)
             Input.Keys.BUTTON_SELECT -> worldScreen.openEmpireOverview()
-            // D-pad: let the regular arrow-key map panning handle it
-            Input.Keys.DPAD_UP, Input.Keys.DPAD_DOWN, Input.Keys.DPAD_LEFT, Input.Keys.DPAD_RIGHT -> return false
+            // The D-pad sends arrow keys, so without a controller they keep panning the map
+            Input.Keys.DPAD_UP -> if (GamepadState.controllerMode) dpadCycleType(-1) else return false
+            Input.Keys.DPAD_DOWN -> if (GamepadState.controllerMode) dpadCycleType(1) else return false
+            Input.Keys.DPAD_LEFT -> if (GamepadState.controllerMode) dpadCycleWithinType(-1) else return false
+            Input.Keys.DPAD_RIGHT -> if (GamepadState.controllerMode) dpadCycleWithinType(1) else return false
         }
         return true
     }
@@ -143,6 +153,7 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
             }
         }
         result += GamepadPrompt(GamepadPrompt.BUMPERS, cycling)
+        result += GamepadPrompt(GamepadPrompt.DPAD, (currentDpadType() ?: lastDpadType ?: DpadType.Cities).label)
         return result
     }
 
@@ -176,10 +187,7 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
     private fun cycleUnits(category: CycleCategory, current: MapUnitView, previous: Boolean) {
         val units = worldScreen.selectedGameView.civView.getUnits().filter { categoryOf(it) == category }
         if (units.isEmpty()) return
-        val next = units[nextIndex(units.indexOf(current), units.size, previous)]
-        mapHolder.setCenterPosition(next.getTile().position(), selectUnit = false)
-        worldScreen.bottomUnitTable.selectUnit(next)
-        worldScreen.shouldUpdate = true
+        selectUnit(units[nextIndex(units.indexOf(current), units.size, previous)])
     }
 
     private fun cycleCities(previous: Boolean) {
@@ -188,7 +196,19 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
         if (cities.isEmpty()) return
         val currentTile = unitTable.selectedCity?.getCenterTile()
         val currentIndex = cities.indexOfFirst { it.getCenterTile().position() == currentTile?.position() }
-        val next = cities[nextIndex(currentIndex, cities.size, previous)]
+        selectCity(cities[nextIndex(currentIndex, cities.size, previous)])
+    }
+
+    private fun selectUnit(next: MapUnitView) {
+        worldScreen.bottomUnitTable.selectedCity?.let { mapHolder.tileGroups[it.getCenterTile()]?.layerCityButton?.moveUp() }
+        mapHolder.setCenterPosition(next.getTile().position(), selectUnit = false)
+        worldScreen.bottomUnitTable.selectUnit(next)
+        worldScreen.shouldUpdate = true
+    }
+
+    private fun selectCity(next: CityView) {
+        val unitTable = worldScreen.bottomUnitTable
+        val currentTile = unitTable.selectedCity?.getCenterTile()
         val nextTile = next.getCenterTile()
         if (currentTile != null && currentTile.position() != nextTile.position())
             mapHolder.tileGroups[currentTile]?.layerCityButton?.moveUp()
@@ -196,6 +216,103 @@ class WorldScreenGamepad(private val worldScreen: WorldScreen) : GamepadMenuHand
         unitTable.citySelected(next)
         mapHolder.tileGroups[nextTile]?.layerCityButton?.moveDown()
         worldScreen.shouldUpdate = true
+    }
+
+    // endregion
+
+    // region D-pad cycling
+
+    /** The unit types D-pad up / down steps through, in order. Empty types are skipped. */
+    private enum class DpadType(val label: String) {
+        Cities("Cities"),
+        LandMilitary("Land military"),
+        LandWorkers("Land workers"),
+        LandSpecial("Land civilians"),
+        NavalMilitary("Naval military"),
+        NavalWorkers("Naval workers"),
+        NavalSpecial("Naval civilians"),
+        Air("Air units"),
+    }
+
+    /** Something D-pad cycling can select: one of our cities or units */
+    private class DpadTarget(val tile: TileView, val unit: MapUnitView?, val city: CityView?)
+
+    /** Total order on targets, keeps [ProximityTour] and "closest" picks deterministic */
+    private val dpadTargetOrder = compareBy<DpadTarget>({ it.tile.position().x }, { it.tile.position().y }, { it.unit?.id ?: -1 })
+
+    /** Type of the last D-pad selection, so left / right continue with it after a deselect */
+    private var lastDpadType: DpadType? = null
+
+    private fun dpadTypeOf(unit: MapUnitView): DpadType {
+        if (unit.isAirUnit()) return DpadType.Air
+        val naval = unit.getBaseUnit().isWaterUnit
+        return when {
+            unit.isMilitary() -> if (naval) DpadType.NavalMilitary else DpadType.LandMilitary
+            unit.hasUnique(UniqueType.BuildImprovements) || unit.hasUnique(UniqueType.CreateWaterImprovements) ->
+                if (naval) DpadType.NavalWorkers else DpadType.LandWorkers
+            else -> if (naval) DpadType.NavalSpecial else DpadType.LandSpecial
+        }
+    }
+
+    private fun currentDpadType(): DpadType? {
+        val unitTable = worldScreen.bottomUnitTable
+        if (unitTable.selectedCity != null) return DpadType.Cities
+        return unitTable.selectedUnit?.let { dpadTypeOf(it) }
+    }
+
+    /** Everything of [type], in [ProximityTour] order */
+    private fun dpadTargets(type: DpadType): List<DpadTarget> {
+        val civ = worldScreen.selectedGameView.civView
+        val targets = if (type == DpadType.Cities)
+            civ.cities().map { DpadTarget(it.getCenterTile(), null, it) }
+        else
+            civ.getUnits().filter { dpadTypeOf(it) == type }.map { DpadTarget(it.getTile(), it, null) }
+        return ProximityTour.order(targets, dpadTargetOrder) { a, b -> a.tile.aerialDistanceTo(b.tile) }
+    }
+
+    private fun selectDpadTarget(type: DpadType, target: DpadTarget) {
+        lastDpadType = type
+        if (target.city != null) selectCity(target.city)
+        else if (target.unit != null) selectUnit(target.unit)
+    }
+
+    /** The target closest to the reticle, so switching type stays where you're looking */
+    private fun closestToReticle(targets: List<DpadTarget>): DpadTarget? {
+        val reticle = mapHolder.gamepadReticleTile ?: return targets.firstOrNull()
+        return targets.minWithOrNull(compareBy<DpadTarget> { it.tile.aerialDistanceTo(reticle) }.then(dpadTargetOrder))
+    }
+
+    /** D-pad up / down: the next non-empty type in [direction], selecting its member closest to the reticle */
+    private fun dpadCycleType(direction: Int) {
+        val types = DpadType.entries
+        val current = currentDpadType()
+        // Nothing selected: down starts at the first type, up at the last
+        val start = current?.ordinal ?: if (direction > 0) -1 else types.size
+        for (step in 1..types.size) {
+            val type = types[Math.floorMod(start + step * direction, types.size)]
+            if (type == current) return // wrapped around: no other type has anything
+            val target = closestToReticle(dpadTargets(type)) ?: continue
+            selectDpadTarget(type, target)
+            return
+        }
+    }
+
+    /** D-pad left / right: previous / next of the current type along its [ProximityTour] */
+    private fun dpadCycleWithinType(direction: Int) {
+        val unitTable = worldScreen.bottomUnitTable
+        val type = currentDpadType() ?: lastDpadType
+            ?: DpadType.entries.firstOrNull { dpadTargets(it).isNotEmpty() } ?: return
+        val targets = dpadTargets(type)
+        if (targets.isEmpty()) return
+        val selectedCityTile = unitTable.selectedCity?.getCenterTile()
+        val selectedUnit = unitTable.selectedUnit
+        val index = targets.indexOfFirst {
+            (it.city != null && it.tile == selectedCityTile) || (it.unit != null && it.unit == selectedUnit)
+        }
+        // Nothing of this type selected (e.g. after a deselect): start with what's under the reticle
+        val next = if (index < 0) closestToReticle(targets) ?: return
+            else targets[Math.floorMod(index + direction, targets.size)]
+        selectDpadTarget(type, next)
     }
 
     // endregion
