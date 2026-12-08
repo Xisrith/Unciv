@@ -26,6 +26,7 @@ import com.unciv.ui.components.extensions.surroundWithCircle
 import com.unciv.ui.components.extensions.toLabel
 import com.unciv.ui.components.fonts.Fonts
 import com.unciv.ui.components.input.KeyboardBinding
+import com.unciv.ui.components.input.KeyCharAndCode
 import com.unciv.ui.components.input.keyShortcuts
 import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
@@ -85,6 +86,8 @@ class TechPickerScreen(
 
     init {
         setDefaultCloseAction()
+        // The close button is hidden (and so inactive) in the controller layout - handle Back / B there instead
+        globalShortcuts.add(KeyCharAndCode.BACK) { if (gamepadLayout) game.popScreen() }
         scrollPane.setOverscroll(false, false)
 
         descriptionLabel.onActivation {
