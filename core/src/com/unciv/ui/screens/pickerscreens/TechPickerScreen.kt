@@ -498,15 +498,17 @@ class TechPickerScreen(
         scrollPane.scrollTo(pos.x, pos.y, button.width, button.height, true, true)
     }
 
-    /** What researching [tech] unlocks, as icon + display name */
+    /** What researching [tech] unlocks and grants, as icon + untranslated display text (obsoletions left out) */
     internal fun gamepadUnlocks(tech: Technology, iconSize: Float): List<Pair<Actor, String>> {
-        val index = techIconsIndex ?: return emptyList()
         val name = tech.name
         val result = ArrayList<Pair<Actor, String>>()
-        index.enabledUnitsByTech[name]?.forEach { result += ImageGetter.getConstructionPortrait(it.name, iconSize) to it.name }
-        index.enabledBuildingsByTech[name]?.forEach { result += ImageGetter.getConstructionPortrait(it.name, iconSize) to it.name }
-        index.improvementsByTechRequired[name]?.forEach { result += ImageGetter.getImprovementPortrait(it.name, iconSize) to it.name }
-        index.resourcesByRevealedTech[name]?.forEach { result += ImageGetter.getResourcePortrait(it.name, iconSize) to it.name }
+        techIconsIndex?.let { index ->
+            index.enabledUnitsByTech[name]?.forEach { result += ImageGetter.getConstructionPortrait(it.name, iconSize) to it.name }
+            index.enabledBuildingsByTech[name]?.forEach { result += ImageGetter.getConstructionPortrait(it.name, iconSize) to it.name }
+            index.improvementsByTechRequired[name]?.forEach { result += ImageGetter.getImprovementPortrait(it.name, iconSize) to it.name }
+            index.resourcesByRevealedTech[name]?.forEach { result += ImageGetter.getResourcePortrait(it.name, iconSize) to it.name }
+        }
+        result += TechnologyDescriptions.getTechBonuses(tech, civInfo, iconSize)
         return result
     }
 

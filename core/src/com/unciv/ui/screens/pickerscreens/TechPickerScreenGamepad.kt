@@ -197,7 +197,8 @@ private class TechInfoPopup(
             val list = com.badlogic.gdx.scenes.scene2d.ui.Table()
             for ((icon, name) in unlocks) {
                 list.add(icon).size(iconSize).padRight(8f).padBottom(4f)
-                list.add(name.toLabel()).left().padBottom(4f).row()
+                val label = name.toLabel().apply { wrap = true }
+                list.add(label).width(techScreen.stage.width * 0.55f).left().padBottom(4f).row()
             }
             add(list).left().padLeft(10f).padBottom(10f).row()
         }
