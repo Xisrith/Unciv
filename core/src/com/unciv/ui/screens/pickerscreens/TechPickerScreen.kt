@@ -31,6 +31,7 @@ import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
 import com.unciv.ui.components.input.onRightClick
 import com.unciv.ui.components.input.onDoubleClick
+import com.unciv.ui.audio.SoundPlayer
 import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.popups.ToastPopup
 import com.unciv.utils.Concurrency
@@ -467,6 +468,49 @@ class TechPickerScreen(
         val techCost = techs.sumOf { tech -> civInfo.tech.costOfTech(tech) }
         return "(${progress}/${techCost})"
     }
+
+    // region Gamepad
+
+    override fun createGamepadHandler() = TechPickerScreenGamepad(this)
+
+    /** Tech grid for gamepad navigation: one list per tech column (left to right), each sorted top to bottom */
+    internal fun gamepadColumns(): List<List<TechPickerScreenGamepad.Cell>> =
+        ruleset.technologies.values
+            .filter { it.column != null && techNameToButton.containsKey(it.name) }
+            .groupBy { it.column!!.columnNumber }
+            .toSortedMap().values
+            .map { column ->
+                column.sortedBy { it.row }.map { TechPickerScreenGamepad.Cell(it, it.row, techNameToButton[it.name]!!) }
+            }
+
+    /** Where gamepad focus starts: the selected tech, else the current research, else any researchable one */
+    internal fun gamepadInitialTech(): Technology? =
+        selectedTech ?: civTech.currentTechnology()
+            ?: researchableTechs.firstOrNull()?.let { ruleset.technologies[it] }
+
+    /** The tech whose research path was last previewed via gamepad focus */
+    private var gamepadPreviewedTech: Technology? = null
+
+    /** Initial gamepad focus on [tech]: show its description without touching the research queue */
+    internal fun gamepadShowDescription(tech: Technology) {
+        if (selectedTech != tech) selectTechnology(tech, switchFromWorldScreen = false)
+    }
+
+    /** Gamepad focus moved to [tech]: same as a click - shows the description and previews the research path */
+    internal fun gamepadPreview(tech: Technology) {
+        gamepadPreviewedTech = tech
+        selectTechnology(tech, queue = false, center = false)
+    }
+
+    /** Gamepad A on [tech]: pick it and leave, if it can be picked */
+    internal fun gamepadConfirm(tech: Technology) {
+        if (gamepadPreviewedTech != tech) gamepadPreview(tech)
+        if (rightSideButton.isDisabled) return
+        SoundPlayer.play(UncivSound.Paper)
+        tryExit()
+    }
+
+    // endregion
 
     private fun centerOnTechnology(tech: Technology) {
         Concurrency.runOnGLThread {
