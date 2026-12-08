@@ -4,7 +4,6 @@ import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.g2d.Batch
 import com.badlogic.gdx.math.Vector2
-import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.ui.Image
 import com.badlogic.gdx.scenes.scene2d.ui.Label
 import com.badlogic.gdx.scenes.scene2d.ui.Table
@@ -36,6 +35,7 @@ import com.unciv.ui.components.input.gamepad.GamepadPromptBar
 import com.unciv.ui.audio.SoundPlayer
 import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.popups.ToastPopup
+import com.unciv.ui.screens.basescreen.BaseScreen
 import com.unciv.utils.Concurrency
 import yairm210.purity.annotations.Readonly
 import kotlin.math.abs
@@ -498,17 +498,17 @@ class TechPickerScreen(
         scrollPane.scrollTo(pos.x, pos.y, button.width, button.height, true, true)
     }
 
-    /** What researching [tech] unlocks and grants, as icon + untranslated display text (obsoletions left out) */
-    internal fun gamepadUnlocks(tech: Technology, iconSize: Float): List<Pair<Actor, String>> {
+    /** What researching [tech] unlocks and grants, as untranslated display text (obsoletions left out) */
+    internal fun gamepadUnlocks(tech: Technology): List<String> {
         val name = tech.name
-        val result = ArrayList<Pair<Actor, String>>()
+        val result = ArrayList<String>()
         techIconsIndex?.let { index ->
-            index.enabledUnitsByTech[name]?.forEach { result += ImageGetter.getConstructionPortrait(it.name, iconSize) to it.name }
-            index.enabledBuildingsByTech[name]?.forEach { result += ImageGetter.getConstructionPortrait(it.name, iconSize) to it.name }
-            index.improvementsByTechRequired[name]?.forEach { result += ImageGetter.getImprovementPortrait(it.name, iconSize) to it.name }
-            index.resourcesByRevealedTech[name]?.forEach { result += ImageGetter.getResourcePortrait(it.name, iconSize) to it.name }
+            index.enabledUnitsByTech[name]?.forEach { result += it.name }
+            index.enabledBuildingsByTech[name]?.forEach { result += it.name }
+            index.improvementsByTechRequired[name]?.forEach { result += it.name }
+            index.resourcesByRevealedTech[name]?.forEach { result += it.name }
         }
-        result += TechnologyDescriptions.getTechBonuses(tech, civInfo, iconSize)
+        result += TechnologyDescriptions.getTechBonuses(tech, civInfo)
         return result
     }
 
@@ -561,7 +561,7 @@ class TechPickerScreen(
     }
 
     /** Bottom zone in controller mode: tech name, then a single "Unlocks:" line */
-    private val gamepadSummary = Table()
+    private val gamepadSummary = Table().apply { align(Align.left) }
     private var gamepadLayout = false
 
     /** Controller layout: the bottom zone only shows [gamepadSummary], the touch buttons are hidden.
@@ -592,37 +592,11 @@ class TechPickerScreen(
         gamepadSummary.defaults().left()
         gamepadSummary.add(tech.name.toLabel(fontSize = 20)).padBottom(4f).row()
 
-        val line = Table()
-        val unlocksLabel = "Unlocks:".toLabel()
-        line.add(unlocksLabel).padRight(10f)
-        val available = stage.width - 40f
-        var used = unlocksLabel.prefWidth + 10f
-        val ellipsisWidth = "…".toLabel().prefWidth
-        val iconSize = 24f
-        val unlocks = gamepadUnlocks(tech, iconSize)
-        if (unlocks.isEmpty()) line.add("-".toLabel())
-        for ((index, unlock) in unlocks.withIndex()) {
-            val (icon, name) = unlock
-            val text = if (index < unlocks.lastIndex) "${name.tr()}," else name.tr()
-            val label = text.toLabel(hideIcons = true)
-            val itemWidth = iconSize + 5f + label.prefWidth + 12f
-            val isLast = index == unlocks.lastIndex
-            if (used + itemWidth <= available - (if (isLast) 0f else ellipsisWidth)) {
-                line.add(icon).size(iconSize).padRight(5f)
-                line.add(label).padRight(12f)
-                used += itemWidth
-                continue
-            }
-            // Doesn't fit: show as much of this name as possible, ending in an ellipsis
-            val room = available - used - iconSize - 5f
-            if (room > 40f) {
-                label.setEllipsis(true)
-                line.add(icon).size(iconSize).padRight(5f)
-                line.add(label).width(room)
-            } else line.add("…".toLabel())
-            break
-        }
-        gamepadSummary.add(line)
+        // Names carry their own font icons once translated
+        val unlocks = gamepadUnlocks(tech).joinToString(", ") { it.tr() }.ifEmpty { "-" }
+        val line = Label("${"Unlocks:".tr()} $unlocks", BaseScreen.skin)
+        line.setEllipsis(true)
+        gamepadSummary.add(line).width(stage.width - 40f)
     }
 
     // endregion

@@ -10,7 +10,6 @@ import com.unciv.ui.components.fonts.Fonts
 import com.unciv.ui.components.input.gamepad.GamepadMenuHandler
 import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.components.input.gamepad.GamepadState
-import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.popups.Popup
 import com.unciv.ui.popups.activePopup
 import kotlin.math.abs
@@ -82,7 +81,13 @@ class TechPickerScreenGamepad(private val techScreen: TechPickerScreen) : Gamepa
     }
 
     override fun keyDown(keyCode: Int): Boolean {
-        if (techScreen.activePopup != null || columns.isEmpty()) return super.keyDown(keyCode)
+        val popup = techScreen.activePopup
+        if (popup is TechInfoPopup && (keyCode == Input.Keys.DPAD_UP || keyCode == Input.Keys.DPAD_DOWN)) {
+            // Up / down scroll the info text; left / right still move between the buttons
+            popup.getScrollPane()?.let { it.scrollY += if (keyCode == Input.Keys.DPAD_DOWN) 80f else -80f }
+            return true
+        }
+        if (popup != null || columns.isEmpty()) return super.keyDown(keyCode)
         if (!GamepadState.isGamepadKey(keyCode) && !GamepadState.isDpadKey(keyCode)) return false
         refreshPrompts()
         when (keyCode) {
@@ -162,16 +167,12 @@ class TechPickerScreenGamepad(private val techScreen: TechPickerScreen) : Gamepa
 }
 
 /** Gamepad X on a tech: name, cost, unlocks and description, with Research / Add to queue / Back */
-private class TechInfoPopup(
+internal class TechInfoPopup(
     private val techScreen: TechPickerScreen,
     private val tech: Technology
 ) : Popup(techScreen, Scrollability.WithoutButtons) {
     init {
-        val iconSize = 30f
-        val header = com.badlogic.gdx.scenes.scene2d.ui.Table()
-        header.add(ImageGetter.getTechIconPortrait(tech.name, 40f)).padRight(10f)
-        header.add(tech.name.toLabel(fontSize = 26))
-        add(header).padBottom(8f).row()
+        add(tech.name.toLabel(fontSize = 26)).padBottom(8f).row()
 
         val cost = techScreen.gamepadCost(tech)
         val progress = techScreen.gamepadProgress(tech)
@@ -191,13 +192,12 @@ private class TechInfoPopup(
             add("{Requires}: ${tech.prerequisites.joinToString { it.tr() }}".tr().toLabel(Color.LIGHT_GRAY))
                 .padBottom(10f).row()
 
-        val unlocks = techScreen.gamepadUnlocks(tech, iconSize)
+        val unlocks = techScreen.gamepadUnlocks(tech)
         if (unlocks.isNotEmpty()) {
             add("Unlocks:".toLabel(fontSize = 20)).left().padBottom(4f).row()
             val list = com.badlogic.gdx.scenes.scene2d.ui.Table()
-            for ((icon, name) in unlocks) {
-                list.add(icon).size(iconSize).padRight(8f).padBottom(4f)
-                val label = name.toLabel().apply { wrap = true }
+            for (name in unlocks) {
+                val label = "• ${name.tr()}".toLabel().apply { wrap = true }
                 list.add(label).width(techScreen.stage.width * 0.55f).left().padBottom(4f).row()
             }
             add(list).left().padLeft(10f).padBottom(10f).row()

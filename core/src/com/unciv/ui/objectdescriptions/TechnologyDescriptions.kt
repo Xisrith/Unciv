@@ -169,23 +169,14 @@ object TechnologyDescriptions {
     }
 
     /**
-     *  Bonuses granted by [tech] as icon + untranslated display text: its own visible uniques
+     *  Bonuses granted by [tech] as untranslated display text: its own visible uniques
      *  and the improvement stat bonuses it enables. Unlocked objects and obsoletions are not included.
      */
-    fun getTechBonuses(tech: Technology, viewingCiv: Civilization, iconSize: Float): List<Pair<com.badlogic.gdx.scenes.scene2d.Actor, String>> {
-        val result = ArrayList<Pair<com.badlogic.gdx.scenes.scene2d.Actor, String>>()
-        for (unique in tech.uniqueObjects) {
-            if (unique.isHiddenToUsers()) continue
-            val icon = if (unique.type == UniqueType.EnablesStatProduction)
-                ImageGetter.getConstructionPortrait(unique.params[0], iconSize)
-            else ImageGetter.getUniquePortrait(unique.text, iconSize)
-            result += icon to unique.getDisplayText()
-        }
-        getAffectedImprovements(tech.name, viewingCiv.gameInfo.ruleset)
-            .filter { it.improvement.uniqueTo == null || viewingCiv.matchesFilter(it.improvement.uniqueTo!!) }
-            .forEach { result += ImageGetter.getImprovementPortrait(it.improvement.name, iconSize) to it.getText() }
-        return result
-    }
+    fun getTechBonuses(tech: Technology, viewingCiv: Civilization): List<String> =
+        tech.uniqueObjects.filterNot { it.isHiddenToUsers() }.map { it.getDisplayText() } +
+            getAffectedImprovements(tech.name, viewingCiv.gameInfo.ruleset)
+                .filter { it.improvement.uniqueTo == null || viewingCiv.matchesFilter(it.improvement.uniqueTo!!) }
+                .map { it.getText() }
 
     /**
      *  Precomputes, in one pass over the ruleset, which units/buildings/resources/improvements
