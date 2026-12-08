@@ -169,6 +169,16 @@ object TechnologyDescriptions {
     }
 
     /**
+     *  Bonuses granted by [tech] as untranslated display text: its own visible uniques
+     *  and the improvement stat bonuses it enables. Unlocked objects and obsoletions are not included.
+     */
+    fun getTechBonuses(tech: Technology, viewingCiv: Civilization): List<String> =
+        tech.uniqueObjects.filterNot { it.isHiddenToUsers() }.map { it.getDisplayText() } +
+            getAffectedImprovements(tech.name, viewingCiv.gameInfo.ruleset)
+                .filter { it.improvement.uniqueTo == null || viewingCiv.matchesFilter(it.improvement.uniqueTo!!) }
+                .map { it.getText() }
+
+    /**
      *  Precomputes, in one pass over the ruleset, which units/buildings/resources/improvements
      *  are unlocked or obsoleted by each tech - grouped by tech name for O(1) lookup in [getTechEnabledIcons].
      *

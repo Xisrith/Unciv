@@ -211,14 +211,17 @@ class GamepadNavigator(
 
     // endregion
 
+    /** Scroll with the right stick instead of the left one (for screens that use the left stick to move the focus) */
+    var scrollWithRightStick = false
+
     /** Per-frame: keep the highlight on top and scroll with the analog stick */
     fun update(root: Group?, delta: Float) {
         if (root == null) return
         if (focused != null && !isStillValid(focused, root)) setFocus(null)
         if (highlight.stage != null) highlight.toFront()
 
-        val sx = GamepadState.deadzone(GamepadState.leftX)
-        val sy = GamepadState.deadzone(GamepadState.leftY)
+        val sx = GamepadState.deadzone(if (scrollWithRightStick) GamepadState.rightX else GamepadState.leftX)
+        val sy = GamepadState.deadzone(if (scrollWithRightStick) GamepadState.rightY else GamepadState.leftY)
         if (sx == 0f && sy == 0f) return
         val pane = focused?.firstAscendant(ScrollPane::class.java)?.takeUnless { it is ZoomableScrollPane }
             ?: findLargestScrollPane(root)

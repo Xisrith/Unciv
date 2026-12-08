@@ -26,13 +26,17 @@ import com.unciv.ui.components.extensions.surroundWithCircle
 import com.unciv.ui.components.extensions.toLabel
 import com.unciv.ui.components.fonts.Fonts
 import com.unciv.ui.components.input.KeyboardBinding
+import com.unciv.ui.components.input.KeyCharAndCode
 import com.unciv.ui.components.input.keyShortcuts
 import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
 import com.unciv.ui.components.input.onRightClick
 import com.unciv.ui.components.input.onDoubleClick
+import com.unciv.ui.components.input.gamepad.GamepadPromptBar
+import com.unciv.ui.audio.SoundPlayer
 import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.popups.ToastPopup
+import com.unciv.ui.screens.basescreen.BaseScreen
 import com.unciv.utils.Concurrency
 import yairm210.purity.annotations.Readonly
 import kotlin.math.abs
@@ -52,6 +56,7 @@ class TechPickerScreen(
     private var lines = NonTransformGroup().apply { touchable = Touchable.disabled }
     private var orderIndicators = NonTransformGroup().apply { touchable = Touchable.disabled }
     private var eraLabels = ArrayList<Label>()
+    private var techIconsIndex: TechnologyDescriptions.TechIconsIndex? = null
 
     /** We need this to be a separate table, and NOT the topTable, because *inhales*
      * When call setConnectingLines we need to pack() the table so that the lines will align correctly, BUT
@@ -81,6 +86,8 @@ class TechPickerScreen(
 
     init {
         setDefaultCloseAction()
+        // The close button is hidden (and so inactive) in the controller layout - handle Back / B there instead
+        globalShortcuts.add(KeyCharAndCode.BACK) { if (gamepadLayout) game.popScreen() }
         scrollPane.setOverscroll(false, false)
 
         descriptionLabel.onActivation {
@@ -145,7 +152,7 @@ class TechPickerScreen(
         eraLabels.clear()
 
         // Computed once for all techs instead of per-TechButton - see #15641
-        val techIconsIndex = TechnologyDescriptions.buildTechIconsIndex(ruleset, civInfo)
+        techIconsIndex = TechnologyDescriptions.buildTechIconsIndex(ruleset, civInfo)
 
         val allTechs = ruleset.technologies.values
         if (allTechs.isEmpty()) return
@@ -467,6 +474,136 @@ class TechPickerScreen(
         val techCost = techs.sumOf { tech -> civInfo.tech.costOfTech(tech) }
         return "(${progress}/${techCost})"
     }
+
+    // region Gamepad
+
+    override fun createGamepadHandler() = TechPickerScreenGamepad(this)
+
+    /** Tech grid for gamepad navigation: one list per tech column (left to right), each sorted top to bottom */
+    internal fun gamepadColumns(): List<List<TechPickerScreenGamepad.Cell>> =
+        ruleset.technologies.values
+            .filter { it.column != null && techNameToButton.containsKey(it.name) }
+            .groupBy { it.column!!.columnNumber }
+            .toSortedMap().values
+            .map { column ->
+                column.sortedBy { it.row }.map { TechPickerScreenGamepad.Cell(it, it.row, techNameToButton[it.name]!!) }
+            }
+
+    /** Where gamepad focus starts: the selected tech, else the current research, else any researchable one */
+    internal fun gamepadInitialTech(): Technology? =
+        selectedTech ?: civTech.currentTechnology()
+            ?: researchableTechs.firstOrNull()?.let { ruleset.technologies[it] }
+
+    /** Smoothly scroll so [button] sits as close to the center of the viewport as the tree's edges allow */
+    internal fun gamepadCenterOn(button: TechButton) {
+        val content = scrollPane.actor ?: return
+        val pos = button.localToActorCoordinates(content, Vector2(0f, 0f))
+        scrollPane.scrollTo(pos.x, pos.y, button.width, button.height, true, true)
+    }
+
+    /** What researching [tech] unlocks and grants, as untranslated display text (obsoletions left out) */
+    internal fun gamepadUnlocks(tech: Technology): List<String> {
+        val name = tech.name
+        val result = ArrayList<String>()
+        techIconsIndex?.let { index ->
+            index.enabledUnitsByTech[name]?.forEach { result += it.name }
+            index.enabledBuildingsByTech[name]?.forEach { result += it.name }
+            index.improvementsByTechRequired[name]?.forEach { result += it.name }
+            index.resourcesByRevealedTech[name]?.forEach { result += it.name }
+        }
+        result += TechnologyDescriptions.getTechBonuses(tech, civInfo)
+        return result
+    }
+
+    internal fun gamepadTurns(tech: Technology) = turnsToTech[tech.name]
+    internal fun gamepadCost(tech: Technology) = civTech.costOfTech(tech.name)
+    internal fun gamepadProgress(tech: Technology) = civTech.researchOfTech(tech.name)
+    internal fun gamepadIsResearched(tech: Technology) = civTech.isResearched(tech.name) && !tech.isContinuallyResearchable()
+    internal fun gamepadQueuePosition(tech: Technology) = tempTechsToResearch.indexOf(tech.name).takeIf { it >= 0 }?.plus(1)
+    internal fun gamepadDescription(tech: Technology) = tech.getDescription(civInfo)
+    internal val gamepadIsFreeTechPick get() = freeTechPick
+
+    /** @return why [tech] can't be researched right now, or `null` if it can */
+    internal fun gamepadResearchBlocker(tech: Technology): String? {
+        if (freeTechPick) return if (researchableTechs.contains(tech.name)) null else "Unavailable"
+        if (gamepadIsResearched(tech)) return "Researched"
+        if (!GUI.isAllowedChangeState()) return "Unavailable"
+        val path = civTech.getRequiredTechsToDestination(tech)
+        for (requiredTech in path) {
+            val unavailable = requiredTech.uniqueObjects.firstOrNull {
+                it.type == UniqueType.OnlyAvailable && !it.conditionalsApply(civInfo.state) ||
+                    it.type == UniqueType.Unavailable && it.conditionalsApply(civInfo.state)
+            }
+            if (unavailable != null) return unavailable.getDisplayText()
+        }
+        return if (path.isEmpty()) "Unavailable" else null
+    }
+
+    /** Research [tech] (replacing the queue with the path to it) and leave */
+    internal fun gamepadResearch(tech: Technology) {
+        if (gamepadResearchBlocker(tech) != null) return
+        selectedTech = tech
+        if (!freeTechPick) {
+            tempTechsToResearch.clear()
+            tempTechsToResearch.addAll(civTech.getRequiredTechsToDestination(tech).map { it.name })
+        }
+        SoundPlayer.play(UncivSound.Paper)
+        tryExit()
+    }
+
+    internal fun gamepadCanQueue(tech: Technology) = !freeTechPick && gamepadResearchBlocker(tech) == null
+
+    /** Append the path to [tech] to the research queue and save it right away - the screen stays open */
+    internal fun gamepadAddToQueue(tech: Technology) {
+        if (!gamepadCanQueue(tech)) return
+        for (pathTech in civTech.getRequiredTechsToDestination(tech))
+            if (pathTech.name !in tempTechsToResearch) tempTechsToResearch.add(pathTech.name)
+        civTech.techsToResearch = ArrayList(tempTechsToResearch)
+        civTech.updateResearchProgress()
+        setButtonsInfo()
+    }
+
+    /** Bottom zone in controller mode: tech name, then a single "Unlocks:" line */
+    private val gamepadSummary = Table().apply { align(Align.left) }
+    private var gamepadLayout = false
+
+    /** Controller layout: the bottom zone only shows [gamepadSummary], the touch buttons are hidden.
+     *  They stay on the stage (just not laid out) so their Back shortcut keeps working. */
+    internal fun gamepadSetLayout(controller: Boolean) {
+        if (controller == gamepadLayout) return
+        gamepadLayout = controller
+        bottomTable.clearChildren()
+        closeButton.isVisible = !controller
+        rightSideGroup.isVisible = !controller
+        if (controller) {
+            bottomTable.add(gamepadSummary).grow().left()
+                .pad(8f, 20f, GamepadPromptBar.HEIGHT + 4f, 20f)
+            bottomTable.addActor(closeButton)
+            bottomTable.addActor(rightSideGroup)
+        } else {
+            bottomTable.add(closeButton).pad(10f)
+            bottomTable.add(descriptionScroll).grow()
+            bottomTable.add(rightSideGroup).pad(10f).right()
+        }
+        pickerPane.invalidateHierarchy()
+    }
+
+    internal fun gamepadShowSummary(tech: Technology) {
+        selectedTech = tech
+        descriptionLabel.setText(tech.getDescription(civInfo)) // kept in sync for the touch layout
+        gamepadSummary.clear()
+        gamepadSummary.defaults().left()
+        gamepadSummary.add(tech.name.toLabel(fontSize = 20)).padBottom(4f).row()
+
+        // Names carry their own font icons once translated
+        val unlocks = gamepadUnlocks(tech).joinToString(", ") { it.tr() }.ifEmpty { "-" }
+        val line = Label("${"Unlocks:".tr()} $unlocks", BaseScreen.skin)
+        line.setEllipsis(true)
+        gamepadSummary.add(line).width(stage.width - 40f)
+    }
+
+    // endregion
+
 
     private fun centerOnTechnology(tech: Technology) {
         Concurrency.runOnGLThread {
