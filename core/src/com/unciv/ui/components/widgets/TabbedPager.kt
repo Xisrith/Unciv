@@ -422,6 +422,19 @@ open class TabbedPager(
         return true
     }
 
+    /** Select the next ([direction] 1) or previous ([direction] -1) enabled page, wrapping around.
+     *  @return `true` if the page changed */
+    fun selectAdjacentPage(direction: Int): Boolean {
+        if (pages.isEmpty()) return false
+        val start = if (activePage >= 0) activePage else if (direction > 0) -1 else 0
+        for (step in 1..pages.size) {
+            val index = Math.floorMod(start + direction * step, pages.size)
+            if (index == activePage) return false
+            if (!pages[index].disabled) return selectPage(index)
+        }
+        return false
+    }
+
     /** Change the selected page by using its caption.
      * @param caption Caption of the page to select. A nonexistent name will deselect the current page.
      * @param centerButton `true` centers the page's header button, `false` ensures it is visible.

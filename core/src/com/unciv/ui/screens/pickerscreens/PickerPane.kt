@@ -15,6 +15,7 @@ import com.unciv.ui.components.extensions.disable
 import com.unciv.ui.components.extensions.enable
 import com.unciv.ui.components.extensions.isEnabled
 import com.unciv.ui.components.extensions.toTextButton
+import com.unciv.ui.components.input.gamepad.GamepadPromptBar
 
 class PickerPane(
     disableScroll: Boolean = false,
@@ -69,6 +70,16 @@ class PickerPane(
         super.layout()
         bottomTable.height = bottomTable.height.coerceAtMost(maxBottomTableHeight)
         splitPane.splitAmount = (scrollPane.height / (scrollPane.height + bottomTable.height)).coerceAtLeast(screenSplit)
+    }
+
+    private var gamepadLayout = false
+
+    /** Controller layout: keep the bottom row clear of the gamepad prompt bar */
+    fun setGamepadLayout(controller: Boolean) {
+        if (controller == gamepadLayout) return
+        gamepadLayout = controller
+        bottomTable.padBottom(if (controller) GamepadPromptBar.HEIGHT else 0f)
+        bottomTable.invalidateHierarchy()
     }
 
     /** Enables the [rightSideButton]. See [pick] for a way to set the text. */

@@ -8,6 +8,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.Cell
 import com.badlogic.gdx.scenes.scene2d.ui.Image
 import com.badlogic.gdx.scenes.scene2d.ui.Label
 import com.badlogic.gdx.scenes.scene2d.ui.Table
+import com.badlogic.gdx.scenes.scene2d.ui.TextButton
 import com.unciv.GUI
 import com.unciv.models.TutorialTrigger
 import com.unciv.models.UncivSound
@@ -19,6 +20,8 @@ import com.unciv.ui.components.extensions.toCheckBox
 import com.unciv.ui.components.extensions.toTextButton
 import com.unciv.ui.components.fonts.Fonts
 import com.unciv.ui.components.input.*
+import com.unciv.ui.components.input.gamepad.GamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.screens.basescreen.BaseScreen
 import com.unciv.ui.screens.basescreen.RecreateOnResize
@@ -52,6 +55,7 @@ class PromotionPickerScreen private constructor(
     private val promotionToButton = LinkedHashMap<String, PromotionButton>()
     private var selectedPromotion: PromotionButton? = null
     private var lines = ArrayList<Image>()
+    private var renameButton: TextButton? = null
 
     // [acceptPromotion] will [recreate] the screen, so these are constant for this picker's lifetime
     private val canChangeState = GUI.isAllowedChangeState()
@@ -89,6 +93,7 @@ class PromotionPickerScreen private constructor(
         if (canChangeState) {
             //Always allow the user to rename the unit as many times as they like.
             val renameButton = "Choose name for [${unit.name}]".toTextButton()
+            this.renameButton = renameButton
             renameButton.onClick {
                 UnitRenamePopup(this, unit) {
                     game.replaceCurrentScreen{ recreate() }
@@ -216,6 +221,25 @@ class PromotionPickerScreen private constructor(
         unit.trySaveDefaultPromotions()
     }
     
+    /** Select [button]'s promotion: highlight the path to it, describe it, offer it on the right side button */
+    private fun selectPromotion(button: PromotionButton) {
+        selectedPromotion = button
+        val node = button.node
+
+        val path = tree.getPathTo(node.promotion)
+        val pathAsSet = path.toSet()
+        val prerequisites = node.parents
+
+        for (btn in promotionToButton.values)
+            btn.updateColor(btn == selectedPromotion, pathAsSet, prerequisites)
+
+        rightSideButton.isEnabled = button.isPickable
+        rightSideButton.setText(node.promotion.name.tr())
+        updateDescriptionLabel(button.isPickable, tree, node, path)
+
+        addConnectingLines(pathAsSet)
+    }
+
     private fun getButton(tree: PromotionTree, node: PromotionTree.PromotionNode) : PromotionButton {
         val isPickable = canPromoteNow &&
             (!node.pathIsAmbiguous || node.distanceToAdopted == 1) &&
@@ -223,22 +247,7 @@ class PromotionPickerScreen private constructor(
 
         val button = PromotionButton(node, isPickable, promotedLabelStyle, buttonCellMaxWidth - 60f)
 
-        button.onClick {
-            selectedPromotion = button
-
-            val path = tree.getPathTo(button.node.promotion)
-            val pathAsSet = path.toSet()
-            val prerequisites = button.node.parents
-
-            for (btn in promotionToButton.values)
-                btn.updateColor(btn == selectedPromotion, pathAsSet, prerequisites)
-
-            rightSideButton.isEnabled = isPickable
-            rightSideButton.setText(node.promotion.name.tr())
-            updateDescriptionLabel(isPickable, tree, node, path)
-
-            addConnectingLines(pathAsSet)
-        }
+        button.onClick { selectPromotion(button) }
 
         if (isPickable)
             button.onDoubleClick(UncivSound.Silent) {
@@ -385,6 +394,31 @@ class PromotionPickerScreen private constructor(
         }
         descriptionLabel.keyShortcuts.add(KeyboardBinding.Civilopedia)
     }
+
+    // region Gamepad
+
+    override fun createGamepadHandler(): GamepadHandler = Gamepad()
+
+    /** Gamepad controls: focusing a promotion selects it (path, description), A picks it, Y renames the unit */
+    private inner class Gamepad : PickerScreenGamepad(this@PromotionPickerScreen) {
+        override fun entries() = promotionToButton.values.map { Entry(it, 0, it.node.promotion.name, it) }
+
+        override fun initialEntry(entries: List<Entry>): Entry? =
+            entries.firstOrNull { (it.data as PromotionButton).isPickable } ?: super.initialEntry(entries)
+
+        override fun onFocus(entry: Entry) = selectPromotion(entry.data as PromotionButton)
+
+        override fun primaryPrompt(entry: Entry): GamepadPrompt? =
+            if (canConfirm()) GamepadPrompt(GamepadPrompt.A, "Promote: [${(entry.data as PromotionButton).node.promotion.name}]".tr())
+            else null
+
+        override fun onSecondary(entry: Entry?): Boolean = renameButton?.activate() == true
+
+        override fun extraPrompts(entry: Entry?): List<GamepadPrompt> =
+            if (renameButton != null) listOf(GamepadPrompt(GamepadPrompt.Y, "Rename")) else emptyList()
+    }
+
+    // endregion
 
     override fun recreate() = recreate(closeOnPick)
     fun recreate(closeOnPick: Boolean): BaseScreen {

@@ -30,6 +30,9 @@ import com.unciv.ui.components.input.keyShortcuts
 import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
 import com.unciv.ui.components.input.onDoubleClick
+import com.unciv.ui.components.input.activate
+import com.unciv.ui.components.input.gamepad.GamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.components.widgets.BorderedTable
 import com.unciv.ui.components.widgets.ColorMarkupLabel
 import com.unciv.ui.images.ImageGetter
@@ -162,6 +165,7 @@ class PolicyPickerScreen(
 
     private val policyNameToButton = HashMap<String, PolicyButton>()
     private var selectedPolicyButton: PolicyButton? = null
+    private val branchGroups = ArrayList<BranchGroup>()
 
     init {
         val branchToGroup = HashMap<String, BranchGroup>()
@@ -220,6 +224,7 @@ class PolicyPickerScreen(
 
         for ((index, branch) in branches.values.withIndex()){
             val branchGroup = BranchGroup(branch)
+            branchGroups += branchGroup
             branchToGroup[branch.name] = branchGroup
 
             val rowNumber = index / branchesPerRow
@@ -281,11 +286,12 @@ class PolicyPickerScreen(
      * @param branch the policy branch to display
      * @return a [Table], with outer padding _zero_
      */
-    private inner class BranchGroup(branch: PolicyBranch) : BorderedTable(path = "PolicyScreen/PolicyBranchBackground") {
+    private inner class BranchGroup(val branch: PolicyBranch) : BorderedTable(path = "PolicyScreen/PolicyBranchBackground") {
         private val header = getBranchHeader(branch)
         private val group = Group()
         private val groupCell: Cell<Group>
-        private val topBtn = getTopButton(branch)
+        val topBtn = getTopButton(branch)
+        val policyButtons = ArrayList<PolicyButton>()
         private val topBtnCell: Cell<Table>
         private val labelTable = Table()
 
@@ -385,6 +391,7 @@ class PolicyPickerScreen(
                 button.y = policyY
 
                 policyNameToButton[policy.name] = button
+                policyButtons += button
             }
 
             // Draw connecting lines
@@ -682,6 +689,71 @@ class PolicyPickerScreen(
         }
 
     }
+
+    // region Gamepad
+
+    override fun createGamepadHandler(): GamepadHandler = Gamepad()
+
+    /**
+     * Gamepad controls: the focus moves between policies (and each branch's Adopt button),
+     * the bumpers jump between branches. Focusing a policy selects it, A adopts it.
+     */
+    private inner class Gamepad : PickerScreenGamepad(this@PolicyPickerScreen) {
+        /** Branches in reading order: rows top to bottom, each row left to right */
+        private fun branchesInReadingOrder(): List<BranchGroup> =
+            branchGroups.sortedWith(
+                compareBy<BranchGroup> { -center(it).y.toInt() / 100 }.thenBy { center(it).x }
+            )
+
+        override fun entries(): List<Entry> {
+            val result = ArrayList<Entry>()
+            for ((section, group) in branchesInReadingOrder().withIndex()) {
+                result += Entry(group.topBtn, section, "branch:" + group.branch.name, group)
+                for (button in group.policyButtons)
+                    result += Entry(button, section, button.policy.name, button)
+            }
+            return result
+        }
+
+        override fun initialEntry(entries: List<Entry>): Entry? {
+            val buttons = entries.filter { it.data is PolicyButton }
+            return buttons.firstOrNull { it.data === selectedPolicyButton }
+                ?: buttons.firstOrNull { (it.data as PolicyButton).policy.isPickable(viewingCiv, canChangeState) }
+                ?: entries.firstOrNull { (it.data as? BranchGroup)?.branch?.isPickable(viewingCiv, canChangeState) == true }
+                ?: super.initialEntry(entries)
+        }
+
+        override fun onFocus(entry: Entry) {
+            when (val data = entry.data) {
+                is PolicyButton -> pickPolicy(data)
+                is BranchGroup -> {
+                    rightSideButton.isVisible = false
+                    descriptionLabel.setText(("{On adoption}:\n" + data.branch.getDescription()).tr())
+                }
+            }
+        }
+
+        override fun onPrimary(entry: Entry) {
+            when (val data = entry.data) {
+                is PolicyButton -> confirm()
+                is BranchGroup -> if (data.branch.isPickable(viewingCiv, canChangeState)) data.topBtn.activate()
+            }
+        }
+
+        override fun primaryPrompt(entry: Entry): GamepadPrompt? = when (val data = entry.data) {
+            is PolicyButton ->
+                if (canConfirm()) GamepadPrompt(GamepadPrompt.A, "Adopt [${data.policy.name}]".tr()) else null
+            is BranchGroup ->
+                if (data.branch.isPickable(viewingCiv, canChangeState))
+                    GamepadPrompt(GamepadPrompt.A, "Adopt [${data.branch.name}]".tr())
+                else null
+            else -> null
+        }
+
+        override val sectionsLabel = "Switch branch"
+    }
+
+    // endregion
 
     override fun recreate(): BaseScreen {
         val newScreen = PolicyPickerScreen(viewingCiv, canChangeState, selectedPolicyButton?.policy?.name)

@@ -20,9 +20,11 @@ import com.unciv.ui.components.extensions.enable
 import com.unciv.ui.components.extensions.toLabel
 import com.unciv.ui.components.input.KeyboardBinding
 import com.unciv.ui.components.input.onClick
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.components.widgets.WrappableLabel
 import com.unciv.ui.screens.civilopediascreen.MarkupRenderer
 import yairm210.purity.annotations.Readonly
+import java.util.WeakHashMap
 
 abstract class ReligionPickerScreenCommon(
     protected val choosingCiv: Civilization,
@@ -100,25 +102,54 @@ abstract class ReligionPickerScreenCommon(
     }
 
     protected fun Button.onClickSelect(selection: Selection, belief: Belief?, function: () -> Unit) {
-        onClick {
-            selection.switch(this)
+        val button = this
+        val select = {
+            selection.switch(button)
             function()
-            descriptionTable.clear()
-            civilopediaLink = belief?.makeLink() ?: defaultLink
-            if (belief == null) return@onClick
-            descriptionScroll.scrollY = 0f
-            descriptionScroll.updateVisualScroll()
-            val labelWidth = if (descriptionScroll.width < 700f) descriptionScroll.width - 40f else 0f
-            descriptionTable.apply {
-                add(
-                    MarkupRenderer.render(
-                        belief.getCivilopediaTextLines(withHeader = true), labelWidth
-                    ) { openCivilopedia(it) }
-                )
-                // Icon should it be needed:  CivilopediaImageGetters.belief(belief.getIconName(), 50f)
-            }
+            showBeliefDescription(belief)
+        }
+        onClick(select)
+        selectActions[button] = select
+    }
+
+    /** What a tap on each selectable button does - for gamepad navigation, which selects without the click sound */
+    private val selectActions = WeakHashMap<Button, () -> Unit>()
+
+    /** Run [button]'s select action like a tap would. @return `false` if it has none or is the current selection */
+    protected fun selectWithoutClick(button: Button): Boolean {
+        if (!canSelect(button)) return false
+        val action = selectActions[button] ?: return false
+        action()
+        return true
+    }
+
+    /** @return `true` if [button] can be selected now: it has a select action, is not the current selection and not blocked */
+    protected fun canSelect(button: Button) =
+        button in selectActions && !button.isDisabled && button.touchable == Touchable.enabled
+
+    /** @return `true` if [button] has a select action (selected or not) */
+    protected fun isSelectable(button: Button) = button in selectActions
+
+    /** Show [belief]'s Civilopedia text in the bottom description, and make it the Civilopedia target */
+    protected fun showBeliefDescription(belief: Belief?) {
+        descriptionTable.clear()
+        civilopediaLink = belief?.makeLink() ?: defaultLink
+        if (belief == null) return
+        descriptionScroll.scrollY = 0f
+        descriptionScroll.updateVisualScroll()
+        val labelWidth = if (descriptionScroll.width < 700f) descriptionScroll.width - 40f else 0f
+        descriptionTable.apply {
+            add(
+                MarkupRenderer.render(
+                    belief.getCivilopediaTextLines(withHeader = true), labelWidth
+                ) { openCivilopedia(it) }
+            )
+            // Icon should it be needed:  CivilopediaImageGetters.belief(belief.getIconName(), 50f)
         }
     }
+
+    /** Open the Civilopedia on the belief currently described */
+    protected fun openDescribedInCivilopedia() = openCivilopedia(civilopediaLink)
 
     /** Disable a [Button] by setting its [touchable][Button.touchable] and the given [color] */
     protected fun Button.disable(color: Color) {
@@ -131,6 +162,17 @@ abstract class ReligionPickerScreenCommon(
     // Note - only used for "Choose a [$beliefType] belief!"," "Choose an Icon and name..", "Found [$newReligionName]"
     // and displayName, and those are the labels _not_ affected by the quirk!
     protected fun String.toLabel() = Label(this.tr(), LabelStyle(skin[LabelStyle::class.java]))
+
+    /** Gamepad controls shared by the religion pickers: X opens the Civilopedia on the described belief */
+    protected abstract inner class ReligionGamepad : PickerScreenGamepad(this@ReligionPickerScreenCommon) {
+        override fun infoText(entry: Entry) = ""
+        override fun onInfo(entry: Entry): Boolean {
+            openDescribedInCivilopedia()
+            return true
+        }
+        override fun infoPrompt(entry: Entry): GamepadPrompt? =
+            if (entry.data is Belief) GamepadPrompt(GamepadPrompt.X, "Civilopedia") else null
+    }
 
     protected companion object {
         val redDisableColor = Color.RED.darken(0.25f)
