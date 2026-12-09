@@ -38,6 +38,10 @@ import com.unciv.ui.screens.basescreen.RecreateOnResize
 import com.unciv.view.CivView
 import com.unciv.view.ForeignCivView
 import kotlin.math.floor
+import com.badlogic.gdx.Input
+import com.unciv.ui.components.input.gamepad.EntryGamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.components.widgets.AutoScrollPane as ScrollPane
 
 /**
@@ -73,6 +77,8 @@ class DiplomacyScreen(
     private val leftSideScroll = ScrollPaneWithMinSize()
 
     private var highlightedCivButton: Table? = null
+    /** The civ buttons on the left, top to bottom - for gamepad navigation */
+    private val civButtons = ArrayList<Pair<Civilization, Table>>()
     private val highlightBackground = skinStrings.getUiBackground("DiplomacyScreen/SelectedCiv", tintColor = highlightColor)
 
     internal val rightSideTable = Table().apply {
@@ -140,6 +146,7 @@ class DiplomacyScreen(
 
     internal fun updateLeftSideTable(selectCiv: Civilization?) {
         leftSideTable.clear()
+        civButtons.clear()
         leftSideTable.add().padBottom(closeButtonPad).row()  // no default pad, and make distance of first civ to top same as for the close button
 
         var selectCivY = 0f
@@ -201,6 +208,7 @@ class DiplomacyScreen(
             }
 
             leftSideTable.add(civButton).padBottom(20f - nationIconPad).growX().row()
+            civButtons += civ to civButton
         }
 
         if (selectCivY != 0f) {
@@ -425,4 +433,91 @@ class DiplomacyScreen(
     }
 
     override fun recreate(): BaseScreen = DiplomacyScreen(viewingCivView, selectCivView, selectTrade, showTrade)
+
+    //region Gamepad
+
+    override fun createGamepadHandler(): GamepadHandler = Gamepad()
+
+    /** Select [civ] as if its button on the left had been tapped */
+    private fun selectCiv(civ: Civilization, button: Table) {
+        if (highlightedCivButton === button) return
+        updateRightSide(civ)
+        highlightCiv(button)
+    }
+
+    /**
+     * Gamepad controls:
+     * - Civ list: up / down selects the previous / next civ (wrapping), A or right moves into its diplomacy options
+     * - Options and trades: the D-pad moves between them, A activates, left from the leftmost one returns to the list
+     * - L1 / R1: previous / next civ from anywhere
+     * - B: back
+     */
+    private inner class Gamepad : EntryGamepadHandler(this@DiplomacyScreen) {
+        override val previewInitial = false
+        override val centerOnFocus = false
+
+        override fun entries(): List<Entry> {
+            val result = ArrayList<Entry>()
+            for ((civ, button) in civButtons) result += Entry(button, 0, "civ:" + civ.civName, civ)
+            for (actor in navigator.collect(rightSideTable))
+                result += Entry(actor, 1, (actor as? TextButton)?.text?.toString()?.let { "option:$it" })
+            return result
+        }
+
+        private fun highlighted(entries: List<Entry>) = entries.firstOrNull { it.actor === highlightedCivButton }
+
+        override fun initialEntry(entries: List<Entry>): Entry? =
+            // Opened on a trade (e.g. a counter-offer): start in it
+            if (showTrade) topLeft(entries.filter { it.section == 1 }) ?: highlighted(entries)
+            else highlighted(entries) ?: entries.firstOrNull()
+
+        override fun wrapsVertically(section: Int) = section == 0
+
+        override fun entryWhenEntering(section: Int, entries: List<Entry>): Entry? =
+            if (section == 0) highlighted(entries) else null
+
+        override fun onFocus(entry: Entry) {
+            val civ = entry.data as? Civilization ?: return
+            selectCiv(civ, entry.actor as Table)
+        }
+
+        override fun onPrimary(entry: Entry) {
+            if (entry.section == 0) {
+                topLeft(visibleEntries().filter { it.section == 1 })?.let { focus(it) }
+                return
+            }
+            navigator.activate()
+        }
+
+        override fun onBumper(direction: Int) {
+            if (civButtons.isEmpty()) return
+            val index = civButtons.indexOfFirst { it.second === highlightedCivButton }
+            val (civ, button) = civButtons[Math.floorMod(index + direction, civButtons.size)]
+            val wasInList = focusedEntry()?.section != 1
+            selectCiv(civ, button)
+            val entries = visibleEntries()
+            val target = if (wasInList) entries.firstOrNull { it.actor === button }
+                else topLeft(entries.filter { it.section == 1 })
+            if (target != null) focus(target, preview = false)
+        }
+
+        override fun keyDown(keyCode: Int): Boolean {
+            // Sliders and drop-downs in trades change their value with left / right
+            if (isEntryMode() && focusedEntry()?.section == 1 &&
+                (keyCode == Input.Keys.DPAD_LEFT || keyCode == Input.Keys.DPAD_RIGHT) &&
+                navigator.adjust(if (keyCode == Input.Keys.DPAD_LEFT) -1 else 1)
+            ) return true
+            return super.keyDown(keyCode)
+        }
+
+        override fun entryPrompts(entry: Entry?): List<GamepadPrompt> {
+            val result = ArrayList<GamepadPrompt>()
+            if (entry != null) result += GamepadPrompt(GamepadPrompt.A, if (entry.section == 0) "Options" else "Select")
+            if (civButtons.size > 1) result += GamepadPrompt(GamepadPrompt.BUMPERS, "Switch civ")
+            result += GamepadPrompt(GamepadPrompt.B, "Back")
+            return result
+        }
+    }
+
+    //endregion
 }

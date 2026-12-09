@@ -25,6 +25,8 @@ import com.unciv.ui.components.input.keyShortcuts
 import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
 import com.unciv.ui.components.input.onDoubleClick
+import com.unciv.ui.components.input.gamepad.GamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.screens.cityscreen.CityScreen
 import com.unciv.view.MapUnitView
@@ -43,6 +45,8 @@ class ImprovementPickerScreen(
     }
 
     private var selectedImprovement: TileImprovement? = null
+    /** Every improvement button, with whether it can be picked - for gamepad navigation */
+    private val improvementButtons = ArrayList<GamepadOption>()
     private val ruleset = tile.getRuleset()
     private val currentPlayerCiv = unit.civ()
     // Support for UniqueType.CreatesOneImprovement
@@ -217,6 +221,10 @@ class ImprovementPickerScreen(
         }
 
         add(improvementButton)
+        improvementButtons += GamepadOption(
+            improvement, improvementButton, problemReport.isEmpty() && !tileMarkedForCreatesOneImprovement,
+            if (problemReport.isQueueable()) { { accept(problemReport.removalImprovement, improvement) } } else null
+        )
         add(getExplanationActor(improvement, problemReport, shortcutKey)).padLeft(10f)
         row()
     }
@@ -350,4 +358,56 @@ class ImprovementPickerScreen(
                 add(getPickNowButton { accept(report.removalImprovement, improvement) }).padTop(5f)
         }
     }
+
+    // region Gamepad
+
+    /** An improvement button: [pickable] ones can be picked directly, [queue] removes the terrain feature first */
+    private class GamepadOption(
+        val improvement: TileImprovement,
+        val button: Actor,
+        val pickable: Boolean,
+        val queue: (() -> Unit)?
+    )
+
+    override fun createGamepadHandler(): GamepadHandler = Gamepad()
+
+    /** Gamepad controls: focusing an improvement selects it, A picks it (also "remove the feature first" ones) */
+    private inner class Gamepad : PickerScreenGamepad(this@ImprovementPickerScreen) {
+        override fun entries() = improvementButtons.map { Entry(it.button, 0, it.improvement.name, it) }
+
+        override fun initialEntry(entries: List<Entry>): Entry? =
+            entries.firstOrNull { (it.data as GamepadOption).improvement.name == tile.improvementInProgress }
+                ?: entries.firstOrNull { (it.data as GamepadOption).pickable }
+                ?: super.initialEntry(entries)
+
+        override fun wrapsVertically(section: Int) = true
+
+        override fun onFocus(entry: Entry) {
+            val option = entry.data as GamepadOption
+            if (option.pickable) {
+                setDescription(option.improvement, Color.WHITE)
+                pick(option.improvement.name.tr())
+            } else {
+                setDescription(option.improvement, Color.LIGHT_GRAY)
+                rightSideButton.disable()
+            }
+        }
+
+        override fun onPrimary(entry: Entry) {
+            val option = entry.data as GamepadOption
+            if (option.pickable) confirm()
+            else option.queue?.invoke()
+        }
+
+        override fun primaryPrompt(entry: Entry): GamepadPrompt? {
+            val option = entry.data as GamepadOption
+            return when {
+                option.pickable && canConfirm() -> GamepadPrompt(GamepadPrompt.A, "Pick improvement")
+                option.queue != null -> GamepadPrompt(GamepadPrompt.A, "Pick now!")
+                else -> null
+            }
+        }
+    }
+
+    // endregion
 }

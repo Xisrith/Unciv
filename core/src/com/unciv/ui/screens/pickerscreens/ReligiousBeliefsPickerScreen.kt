@@ -20,6 +20,9 @@ import com.unciv.ui.components.extensions.addSeparatorVertical
 import com.unciv.ui.components.extensions.disable
 import com.unciv.ui.components.extensions.enable
 import com.unciv.ui.components.input.onClick
+import com.unciv.ui.components.input.activate
+import com.unciv.ui.components.input.gamepad.GamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
 import com.unciv.ui.components.extensions.packIfNeeded
 import com.unciv.ui.components.extensions.surroundWithCircle
 import com.unciv.ui.images.ImageGetter
@@ -52,6 +55,14 @@ class ReligiousBeliefsPickerScreen (
     private var leftSelection = Selection()
     private var leftSelectedIndex = -1
     private var rightSelection = Selection()
+
+    // Buttons by panel, for gamepad navigation - rebuilt with their tables
+    private val iconButtons = ArrayList<Pair<String, Button>>()
+    private var renameButton: Button? = null
+    /** Left side: (button, index into [beliefsToChoose] or -1 for beliefs adopted earlier, belief shown) */
+    private val leftButtons = ArrayList<Triple<Button, Int, Belief?>>()
+    private val rightButtons = ArrayList<Pair<Belief, Button>>()
+    private val choosingIcon = pickIconAndName
 
     private val currentReligion = choosingCiv.religionManager.religion
         ?: Religion("None", gameInfo, choosingCiv, gameInfo.turns)
@@ -134,6 +145,7 @@ class ReligiousBeliefsPickerScreen (
             ).open()
         }
         changeReligionNameButton.disable()
+        renameButton = changeReligionNameButton
     }
 
     private fun setupVisibleReligionIcons() {
@@ -157,6 +169,7 @@ class ReligiousBeliefsPickerScreen (
                 scrollTo = iconsTable.packIfNeeded().prefWidth
             val button = Button(ImageGetter.getReligionPortrait(religionName, 60f), skin)
             buttonSetup(button, religionName)
+            iconButtons += religionName to button
             if (religionName == this.religionName) button.disable(Color(greenDisableColor))
             else if (gameInfo.religions.keys.any { it == religionName }) button.disable(
                 redDisableColor
@@ -177,11 +190,13 @@ class ReligiousBeliefsPickerScreen (
 
     private fun updateLeftTable() {
         leftChosenBeliefs.clear()
+        leftButtons.clear()
         leftSelection.clear()
 
         for (belief in currentReligion.getAllBeliefsOrdered()) {
             val beliefButton = getBeliefButton(belief)
             leftChosenBeliefs.add(beliefButton).row()
+            leftButtons += Triple(beliefButton, -1, belief)
             beliefButton.disable(Color.GREEN)
         }
 
@@ -196,6 +211,7 @@ class ReligiousBeliefsPickerScreen (
         var selectedButtonY = 0f
         var selectedButtonHeight = 0f
         rightBeliefsToChoose.clear()
+        rightButtons.clear()
         rightSelection.clear()
         val availableBeliefs = ruleset.beliefs.values
             .filter { it.type == beliefType || beliefType == BeliefType.Any }
@@ -236,6 +252,7 @@ class ReligiousBeliefsPickerScreen (
                     }
             }
             rightBeliefsToChoose.add(beliefButton).row()
+            rightButtons += belief to beliefButton
         }
         equalizeAllButtons(rightBeliefsToChoose)
 
@@ -264,10 +281,109 @@ class ReligiousBeliefsPickerScreen (
             leftScrollPane.updateVisualScroll()
         }
         leftChosenBeliefs.add(newBeliefButton).row()
+        leftButtons += Triple(newBeliefButton, index, belief)
 
         newBeliefButton.onClickSelect(leftSelection, belief) {
             leftSelectedIndex = index
             loadRightTable(beliefType, index)
         }
     }
+
+    // region Gamepad
+
+    private class IconChoice(val name: String)
+    private class SlotChoice(val index: Int)
+    private object RenameChoice
+
+    override fun createGamepadHandler(): GamepadHandler = Gamepad()
+
+    /**
+     * Gamepad controls over three panels - religion icons (when founding), the belief slots on the left,
+     * the beliefs available for the selected slot on the right:
+     * - Focusing a slot shows its choices on the right, focusing a belief describes it
+     * - A on an icon picks it, A on a slot moves into its choices, A on a belief puts it in the slot
+     *   and moves on to the next empty slot
+     * - Start founds / enhances the religion once everything is chosen
+     */
+    private inner class Gamepad : ReligionGamepad() {
+        override val sectionsLabel = "Switch panel"
+
+        override fun entries(): List<Entry> {
+            val result = ArrayList<Entry>()
+            if (choosingIcon) {
+                for ((name, button) in iconButtons) result += Entry(button, 0, "icon:$name", IconChoice(name))
+                renameButton?.let { result += Entry(it, 0, "rename", RenameChoice) }
+            }
+            for ((button, index, belief) in leftButtons)
+                result += if (index >= 0) Entry(button, 1, "slot:$index", SlotChoice(index))
+                    else Entry(button, 1, "has:${belief?.name}", belief)
+            for ((belief, button) in rightButtons) result += Entry(button, 2, "belief:${belief.name}", belief)
+            return result
+        }
+
+        private fun slotEntries(entries: List<Entry>) = entries.filter { it.data is SlotChoice }
+
+        private fun firstEmptySlot(entries: List<Entry>): Entry? =
+            slotEntries(entries).firstOrNull { beliefsToChoose[(it.data as SlotChoice).index].belief == null }
+
+        override fun initialEntry(entries: List<Entry>): Entry? {
+            if (choosingIcon && religionName == null)
+                entries.firstOrNull { it.data is IconChoice && canSelect(it.actor as Button) }
+                    ?.let { return it }
+            return firstEmptySlot(entries) ?: slotEntries(entries).firstOrNull() ?: super.initialEntry(entries)
+        }
+
+        override fun entryWhenEntering(section: Int, entries: List<Entry>): Entry? = when (section) {
+            1 -> slotEntries(entries).firstOrNull { (it.data as SlotChoice).index == leftSelectedIndex }
+                ?: firstEmptySlot(entries)
+            2 -> entries.firstOrNull { it.section == 2 && it.actor === rightSelection.button }
+            else -> null
+        }
+
+        override fun onFocus(entry: Entry) {
+            when (val data = entry.data) {
+                is SlotChoice -> selectWithoutClick(entry.actor as Button)
+                is Belief -> showBeliefDescription(data)
+            }
+        }
+
+        override fun onPrimary(entry: Entry) {
+            val button = entry.actor as Button
+            when (entry.data) {
+                is IconChoice -> if (selectWithoutClick(button)) {
+                    val entries = visibleEntries()
+                    (firstEmptySlot(entries) ?: slotEntries(entries).firstOrNull())?.let { focus(it) }
+                }
+                RenameChoice -> button.activate()
+                is SlotChoice -> {
+                    val entries = visibleEntries()
+                    val target = entryWhenEntering(2, entries)
+                        ?: entries.firstOrNull { it.section == 2 && canSelect(it.actor as Button) }
+                    target?.let { focus(it) }
+                }
+                is Belief -> if (entry.section == 2 && selectWithoutClick(button)) {
+                    firstEmptySlot(visibleEntries())?.let { focus(it) }
+                }
+            }
+        }
+
+        override fun onStart(): Boolean = confirm()
+
+        override fun primaryPrompt(entry: Entry): GamepadPrompt? {
+            val button = entry.actor as Button
+            return when (val data = entry.data) {
+                is IconChoice -> if (canSelect(button)) GamepadPrompt(GamepadPrompt.A, "Choose icon") else null
+                RenameChoice -> if (!button.isDisabled) GamepadPrompt(GamepadPrompt.A, "Rename") else null
+                is SlotChoice -> GamepadPrompt(GamepadPrompt.A, "Choose a belief")
+                is Belief -> if (entry.section == 2 && canSelect(button))
+                    GamepadPrompt(GamepadPrompt.A, "Choose [${data.name}]".tr()) else null
+                else -> null
+            }
+        }
+
+        override fun extraPrompts(entry: Entry?): List<GamepadPrompt> =
+            if (canConfirm()) listOf(GamepadPrompt(GamepadPrompt.START, confirmLabel())) else emptyList()
+    }
+
+    // endregion
 }

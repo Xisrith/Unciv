@@ -23,6 +23,16 @@ import com.unciv.ui.components.input.KeyboardBinding
 import com.unciv.ui.components.input.keyShortcuts
 import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
+import com.unciv.ui.components.input.activate
+import com.unciv.ui.components.input.gamepad.GamepadHandler
+import com.unciv.ui.components.input.gamepad.GamepadMenuHandler
+import com.unciv.ui.components.input.gamepad.GamepadPrompt
+import com.unciv.ui.components.input.gamepad.GamepadState
+import com.unciv.ui.components.input.gamepad.StickRepeat
+import com.unciv.ui.popups.activePopup
+import com.badlogic.gdx.math.Vector2
+import com.badlogic.gdx.scenes.scene2d.Group
+import kotlin.math.abs
 import com.unciv.ui.components.widgets.IconCircleButton
 import com.unciv.ui.images.IconTextButton
 import com.unciv.ui.images.ImageGetter
@@ -415,6 +425,121 @@ class CivilopediaScreen private constructor(
     private fun updateCurrentHistoryScrollY() {
         CivilopediaHistory.updateScroll(currentCategory, currentEntry, flavourScroll.scrollY)
     }
+    //endregion
+
+    //region Gamepad
+
+    override fun createGamepadHandler(): GamepadHandler = Gamepad()
+
+    /**
+     * Gamepad controls:
+     * - D-pad up / down (left stick with repeat): previous / next entry
+     * - D-pad left / right, L1 / R1: previous / next category
+     * - Right stick: scroll the article
+     * - A: move into the article to follow its links (D-pad between links, A opens one, B returns to the list)
+     * - X: search, Y: back in history, B: close
+     */
+    private inner class Gamepad : GamepadMenuHandler(this@CivilopediaScreen) {
+        /** The focus is on the article's links instead of the entry list */
+        private var inArticle = false
+        private val stick = StickRepeat { keyDown(it) }
+
+        init {
+            navigator.scrollWithRightStick = true
+        }
+
+        override fun navigationRoot(): Group? = activePopup ?: if (inArticle) flavourTable else null
+
+        private fun entryButton(): Actor? = entrySelectTable.children.firstOrNull { it.name == currentEntry }
+
+        private fun articleLinks(): List<Actor> =
+            if (flavourTable.isVisible) navigator.collect(flavourTable) else emptyList()
+
+        private fun enterArticle() {
+            val links = articleLinks()
+            if (links.isEmpty()) return
+            // Start at the link nearest to the top of what is currently visible
+            val viewTop = flavourScroll.localToStageCoordinates(Vector2(0f, flavourScroll.height)).y
+            val first = links.minBy { abs(it.localToStageCoordinates(Vector2(0f, it.height)).y - viewTop) }
+            inArticle = true
+            navigator.setFocus(first)
+        }
+
+        private fun leaveArticle() {
+            inArticle = false
+            navigator.setFocus(entryButton())
+        }
+
+        override fun keyDown(keyCode: Int): Boolean {
+            if (activePopup != null) return super.keyDown(keyCode)
+            val isDpad = GamepadState.isDpadKey(keyCode)
+            if (!GamepadState.isGamepadKey(keyCode) && !isDpad) return false
+            // Arrow keys on a keyboard keep their own shortcuts outside controller mode
+            if (isDpad && !GamepadState.controllerMode) return false
+            refreshPrompts()
+            if (inArticle) {
+                when (keyCode) {
+                    Input.Keys.BUTTON_B -> leaveArticle()
+                    Input.Keys.BUTTON_A -> {
+                        navigator.activate()
+                        // A link rebuilds the article - back to the list, which now shows the linked entry
+                        leaveArticle()
+                    }
+                    else -> return super.keyDown(keyCode)
+                }
+                return true
+            }
+            when (keyCode) {
+                Input.Keys.DPAD_UP -> navigateEntries(-1)
+                Input.Keys.DPAD_DOWN -> navigateEntries(1)
+                Input.Keys.DPAD_LEFT, Input.Keys.BUTTON_L1 -> navigateCategories(-1)
+                Input.Keys.DPAD_RIGHT, Input.Keys.BUTTON_R1 -> navigateCategories(1)
+                Input.Keys.BUTTON_A -> enterArticle()
+                Input.Keys.BUTTON_X -> searchPopup.open(true)
+                Input.Keys.BUTTON_Y -> backButton.activate()
+                Input.Keys.BUTTON_B -> injectBack()
+                else -> {}
+            }
+            return true
+        }
+
+        override fun prompts(): List<GamepadPrompt> {
+            if (activePopup != null) return super.prompts()
+            if (inArticle) return listOf(
+                GamepadPrompt(GamepadPrompt.A, "Open link"),
+                GamepadPrompt(GamepadPrompt.B, "Back to list"),
+            )
+            val result = ArrayList<GamepadPrompt>()
+            if (articleLinks().isNotEmpty()) result += GamepadPrompt(GamepadPrompt.A, "Links")
+            result += GamepadPrompt(GamepadPrompt.BUMPERS, "Category")
+            result += GamepadPrompt(GamepadPrompt.X, "Search")
+            if (!backButton.isDisabled) result += GamepadPrompt(GamepadPrompt.Y, "Previous entry")
+            result += GamepadPrompt(GamepadPrompt.B, "Close")
+            return result
+        }
+
+        override fun update(delta: Float) {
+            stick.update(delta)
+            if (activePopup != null || inArticle) {
+                if (inArticle && articleLinks().isEmpty()) leaveArticle()
+                return super.update(delta)
+            }
+            updatePromptBar(delta)
+            if (!GamepadState.controllerMode) return
+            val entry = entryButton()
+            if (entry != null && navigator.focused !== entry) navigator.setFocus(entry)
+            // The right stick scrolls the article, not the entry list the focus is in
+            val sx = GamepadState.deadzone(GamepadState.rightX)
+            val sy = GamepadState.deadzone(GamepadState.rightY)
+            if (sx != 0f || sy != 0f) {
+                val speed = 1200f * delta
+                flavourScroll.scrollX += sx * speed
+                flavourScroll.scrollY += sy * speed
+                flavourScroll.updateVisualScroll()
+            }
+        }
+    }
+
     //endregion
 
     private class IndexedMap<K, V>(private val source: LinkedHashMap<K, V>) : Map<K, V> by source {
